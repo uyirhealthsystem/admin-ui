@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "UYIR Admin",
+    "slug": "uyir-admin-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}
