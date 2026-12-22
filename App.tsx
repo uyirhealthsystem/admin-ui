@@ -12,6 +12,7 @@ import {
   Ambulance,
   Calendar,
   ChevronRight,
+  FlaskConical,
   HeartHandshake,
   Hospital,
   LayoutDashboard,
@@ -31,9 +32,16 @@ import { AmbulanceAnalyticsScreen } from './src/ambulancetabs/AmbulanceAnalytics
 import { HealthPartnersScreen } from './src/sheet/screens/HealthPartnersScreen';
 import { ProsScreen } from './src/sheet/screens/ProsScreen';
 import { HospitalsEcgScreen } from './src/sheet/screens/HospitalsEcgScreen';
+import { LabScansScreen } from './src/sheet/screens/LabScansScreen';
 import { MainTab } from './src/types/admin';
 
-type MoreTool = null | 'AMBULANCE' | 'HEALTH_PARTNERS' | 'PROS' | 'HOSPITALS_ECG';
+type MoreTool =
+  | null
+  | 'AMBULANCE'
+  | 'HEALTH_PARTNERS'
+  | 'PROS'
+  | 'HOSPITALS_ECG'
+  | 'LAB_SCANS';
 
 const TAB_TITLES: Record<MainTab, string> = {
   DASHBOARD: 'Dashboard',
@@ -58,6 +66,9 @@ function MoreScreen() {
   if (activeTool === 'HOSPITALS_ECG') {
     return <HospitalsEcgScreen onBack={() => setActiveTool(null)} />;
   }
+  if (activeTool === 'LAB_SCANS') {
+    return <LabScansScreen onBack={() => setActiveTool(null)} />;
+  }
 
   const tools: Array<{
     key: Exclude<MoreTool, null>;
@@ -65,6 +76,12 @@ function MoreScreen() {
     subtitle: string;
     icon: React.ReactNode;
   }> = [
+    {
+      key: 'LAB_SCANS',
+      title: 'Labs, Scans & Collection Hubs',
+      subtitle: 'Create hubs, assign pending agents & view labs',
+      icon: <FlaskConical size={20} color="#0F766E" />,
+    },
     {
       key: 'AMBULANCE',
       title: 'Ambulance Fleet & Live',

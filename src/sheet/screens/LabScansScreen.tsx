@@ -1,20 +1,23 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  Modal,
   RefreshControl,
   SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { ChevronLeft } from 'lucide-react-native';
+import { ChevronLeft, Plus, UserPlus, X } from 'lucide-react-native';
 import { labScanApi } from '../../api/labScanApi';
 import { dashboardApi } from '../../api/dashboardApi';
 
-type TabKey = 'services' | 'labs' | 'scans' | 'collectors';
+type TabKey = 'services' | 'labs' | 'scans' | 'collectors' | 'hubs';
 
 interface ServiceStatItem {
   service: string;
@@ -32,9 +35,13 @@ function extractArray(payload: any): any[] {
   if (Array.isArray(payload?.labs)) return payload.labs;
   if (Array.isArray(payload?.scanCenters)) return payload.scanCenters;
   if (Array.isArray(payload?.collectors)) return payload.collectors;
+  if (Array.isArray(payload?.collectionPoints)) return payload.collectionPoints;
+  if (Array.isArray(payload?.agents)) return payload.agents;
   if (Array.isArray(payload?.data?.labs)) return payload.data.labs;
   if (Array.isArray(payload?.data?.scanCenters)) return payload.data.scanCenters;
   if (Array.isArray(payload?.data?.collectors)) return payload.data.collectors;
+  if (Array.isArray(payload?.data?.collectionPoints)) return payload.data.collectionPoints;
+  if (Array.isArray(payload?.data?.agents)) return payload.data.agents;
   return [];
 }
 
@@ -137,10 +144,28 @@ export function LabScansScreen({ onBack }: LabScansScreenProps) {
   const [labs, setLabs] = useState<any[]>([]);
   const [scanCenters, setScanCenters] = useState<any[]>([]);
   const [collectors, setCollectors] = useState<any[]>([]);
+  const [collectionPoints, setCollectionPoints] = useState<any[]>([]);
+  const [pendingAgents, setPendingAgents] = useState<any[]>([]);
   const [serviceStats, setServiceStats] = useState<ServiceStatItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Create Collection Point modal state
+  const [createHubOpen, setCreateHubOpen] = useState(false);
+  const [hubName, setHubName] = useState('');
+  const [hubAddress, setHubAddress] = useState('');
+  const [hubPhone, setHubPhone] = useState('');
+  const [hubLat, setHubLat] = useState('');
+  const [hubLng, setHubLng] = useState('');
+  const [hubHours, setHubHours] = useState('');
+  const [savingHub, setSavingHub] = useState(false);
+
+  // Assign Agent modal state
+  const [assignOpen, setAssignOpen] = useState(false);
+  const [selectedHub, setSelectedHub] = useState<any | null>(null);
+  const [manualUserId, setManualUserId] = useState('');
+  const [assigning, setAssigning] = useState(false);
 
   const handleBackPress = () => {
     if (activeTab !== 'services') {
@@ -171,27 +196,36 @@ export function LabScansScreen({ onBack }: LabScansScreenProps) {
       const queryParams = { districtId: resolvedDistrict };
       const errors: string[] = [];
 
-      const [labsRes, scansRes, collectorsRes, distStatsRes] = await Promise.all([
-        labScanApi.getLabs(queryParams).catch((err: any) => {
-          errors.push(`Labs: ${err?.response?.data?.message || err?.message || 'failed to fetch'}`);
-          return null;
-        }),
-        labScanApi.getScanCenters(queryParams).catch((err: any) => {
-          errors.push(`Scans: ${err?.response?.data?.message || err?.message || 'failed to fetch'}`);
-          return null;
-        }),
-        labScanApi.getCollectors(queryParams).catch((err: any) => {
-          errors.push(
-            `Collectors: ${err?.response?.data?.message || err?.message || 'failed to fetch'}`,
-          );
-          return null;
-        }),
-        dashboardApi.getDistrictStatistics(queryParams).catch(() => null),
-      ]);
+      const [labsRes, scansRes, collectorsRes, hubsRes, pendingRes, distStatsRes] =
+        await Promise.all([
+          labScanApi.getLabs(queryParams).catch((err: any) => {
+            errors.push(`Labs: ${err?.response?.data?.message || err?.message || 'failed to fetch'}`);
+            return null;
+          }),
+          labScanApi.getScanCenters(queryParams).catch((err: any) => {
+            errors.push(`Scans: ${err?.response?.data?.message || err?.message || 'failed to fetch'}`);
+            return null;
+          }),
+          labScanApi.getCollectors(queryParams).catch((err: any) => {
+            errors.push(
+              `Collectors: ${err?.response?.data?.message || err?.message || 'failed to fetch'}`,
+            );
+            return null;
+          }),
+          (labScanApi as any).getCollectionPoints?.(queryParams).catch((err: any) => {
+            errors.push(`Hubs: ${err?.response?.data?.message || err?.message || 'failed to fetch'}`);
+            return null;
+          }) ?? Promise.resolve(null),
+          (labScanApi as any).getPendingCollectionPointAgents?.(queryParams).catch(() => null) ??
+            Promise.resolve(null),
+          dashboardApi.getDistrictStatistics(queryParams).catch(() => null),
+        ]);
 
       setLabs(extractArray(labsRes?.data));
       setScanCenters(extractArray(scansRes?.data));
       setCollectors(extractArray(collectorsRes?.data));
+      setCollectionPoints(extractArray(hubsRes?.data));
+      setPendingAgents(extractArray(pendingRes?.data));
 
       const distData = distStatsRes?.data?.data ?? distStatsRes?.data;
       if (distData?.services && typeof distData.services === 'object') {
@@ -221,8 +255,96 @@ export function LabScansScreen({ onBack }: LabScansScreenProps) {
     loadData(false);
   }, [loadData]);
 
+  const handleCreateHub = async () => {
+    const name = hubName.trim();
+    const address = hubAddress.trim();
+    const latitude = Number(hubLat);
+    const longitude = Number(hubLng);
+
+    if (!name || !address) {
+      Alert.alert('Missing details', 'Please enter hub name and address.');
+      return;
+    }
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+      Alert.alert('Invalid coordinates', 'Enter valid numeric latitude and longitude.');
+      return;
+    }
+
+    setSavingHub(true);
+    try {
+      await (labScanApi as any).createCollectionPoint({
+        districtId,
+        name,
+        address,
+        latitude,
+        longitude,
+        ...(hubPhone.trim() ? { phone: hubPhone.trim() } : {}),
+        ...(hubHours.trim() ? { operatingHours: hubHours.trim() } : {}),
+      });
+      setCreateHubOpen(false);
+      setHubName('');
+      setHubAddress('');
+      setHubPhone('');
+      setHubLat('');
+      setHubLng('');
+      setHubHours('');
+      Alert.alert('Success', 'Collection point created.');
+      await loadData(true);
+    } catch (err: any) {
+      Alert.alert(
+        'Create failed',
+        err?.response?.data?.message || err?.message || 'Could not create collection point.',
+      );
+    } finally {
+      setSavingHub(false);
+    }
+  };
+
+  const openAssignModal = (hub: any) => {
+    setSelectedHub(hub);
+    setManualUserId('');
+    setAssignOpen(true);
+  };
+
+  const handleAssignAgent = async (agent: {
+    userId: string;
+    name?: string;
+    phone?: string;
+    address?: string;
+  }) => {
+    if (!selectedHub?.collectionPointId || !agent.userId.trim()) return;
+
+    setAssigning(true);
+    try {
+      await (labScanApi as any).assignCollectionPointAgent(selectedHub.collectionPointId, {
+        userId: agent.userId.trim(),
+        ...(agent.name ? { name: agent.name } : {}),
+        ...(agent.phone ? { phone: agent.phone } : {}),
+        ...(agent.address ? { address: agent.address } : {}),
+      });
+      setAssignOpen(false);
+      setSelectedHub(null);
+      setManualUserId('');
+      Alert.alert('Assigned', 'Agent has been mapped to this collection point.');
+      await loadData(true);
+    } catch (err: any) {
+      Alert.alert(
+        'Assign failed',
+        err?.response?.data?.message || err?.message || 'Could not assign agent.',
+      );
+    } finally {
+      setAssigning(false);
+    }
+  };
+
   const currentItems =
-    activeTab === 'labs' ? labs : activeTab === 'scans' ? scanCenters : collectors;
+    activeTab === 'labs'
+      ? labs
+      : activeTab === 'scans'
+        ? scanCenters
+        : activeTab === 'collectors'
+          ? collectors
+          : collectionPoints;
 
   const activeCount = currentItems.filter((item: any) => {
     const st = String(item?.status || item?.activeStatus || '').toUpperCase();
@@ -251,6 +373,15 @@ export function LabScansScreen({ onBack }: LabScansScreenProps) {
           <Text style={styles.title}>Lab, Scan & Collectors</Text>
           <Text style={styles.subtitle}>District: {districtId}</Text>
         </View>
+        {activeTab === 'hubs' ? (
+          <TouchableOpacity
+            style={styles.addBtn}
+            onPress={() => setCreateHubOpen(true)}
+          >
+            <Plus size={16} color="#FFFFFF" />
+            <Text style={styles.addBtnText}>New Hub</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       {activeTab !== 'services' ? (
@@ -264,8 +395,12 @@ export function LabScansScreen({ onBack }: LabScansScreenProps) {
             <Text style={styles.metricLabel}>Active</Text>
           </View>
           <View style={styles.metricCard}>
-            <Text style={styles.metricValue}>{inactiveCount}</Text>
-            <Text style={styles.metricLabel}>Other / Inactive</Text>
+            <Text style={styles.metricValue}>
+              {activeTab === 'hubs' ? pendingAgents.length : inactiveCount}
+            </Text>
+            <Text style={styles.metricLabel}>
+              {activeTab === 'hubs' ? 'Pending Agents' : 'Other / Inactive'}
+            </Text>
           </View>
         </View>
       ) : null}
@@ -296,11 +431,19 @@ export function LabScansScreen({ onBack }: LabScansScreenProps) {
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
+          style={[styles.tabBtn, activeTab === 'hubs' && styles.tabBtnActive]}
+          onPress={() => setActiveTab('hubs')}
+        >
+          <Text style={[styles.tabText, activeTab === 'hubs' && styles.tabTextActive]}>
+            Hubs ({collectionPoints.length})
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
           style={[styles.tabBtn, activeTab === 'services' && styles.tabBtnActive]}
           onPress={() => setActiveTab('services')}
         >
           <Text style={[styles.tabText, activeTab === 'services' && styles.tabTextActive]}>
-            Services ({serviceStats.length})
+            Services
           </Text>
         </TouchableOpacity>
       </View>
@@ -362,12 +505,21 @@ export function LabScansScreen({ onBack }: LabScansScreenProps) {
           ) : currentItems.length === 0 ? (
             <View style={styles.centerBox}>
               <Text style={styles.emptyText}>
-                No {activeTab === 'labs' ? 'labs' : activeTab === 'scans' ? 'scan centers' : 'collectors'} found for {districtId}.
+                No{' '}
+                {activeTab === 'labs'
+                  ? 'labs'
+                  : activeTab === 'scans'
+                    ? 'scan centers'
+                    : activeTab === 'collectors'
+                      ? 'collectors'
+                      : 'collection points'}{' '}
+                found for {districtId}.
               </Text>
             </View>
           ) : (
             currentItems.map((item: any, index: number) => {
               const id =
+                item?.collectionPointId ||
                 item?.collectorId ||
                 item?.labId ||
                 item?.scanCenterId ||
@@ -405,12 +557,176 @@ export function LabScansScreen({ onBack }: LabScansScreenProps) {
                       {line}
                     </Text>
                   ))}
+                  {activeTab === 'hubs' ? (
+                    <TouchableOpacity
+                      style={styles.assignBtn}
+                      onPress={() => openAssignModal(item)}
+                    >
+                      <UserPlus size={14} color="#0F766E" />
+                      <Text style={styles.assignBtnText}>Assign Agent</Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
               );
             })
           )}
         </ScrollView>
       )}
+
+      {/* Create Collection Point Modal */}
+      <Modal
+        visible={createHubOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setCreateHubOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>New Collection Point</Text>
+              <TouchableOpacity onPress={() => setCreateHubOpen(false)}>
+                <X size={20} color="#475569" />
+              </TouchableOpacity>
+            </View>
+            <ScrollView style={{ maxHeight: 420 }}>
+              <TextInput
+                style={styles.input}
+                placeholder="Hub Name *"
+                placeholderTextColor="#94A3B8"
+                value={hubName}
+                onChangeText={setHubName}
+              />
+              <TextInput
+                style={styles.input}
+                placeholder="Address *"
+                placeholderTextColor="#94A3B8"
+                value={hubAddress}
+                onChangeText={setHubAddress}
+              />
+              <TextInput
+                style={styles.input}
+                placeholder="Phone (optional)"
+                placeholderTextColor="#94A3B8"
+                value={hubPhone}
+                onChangeText={setHubPhone}
+                keyboardType="phone-pad"
+              />
+              <View style={styles.rowGap}>
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="Latitude *"
+                  placeholderTextColor="#94A3B8"
+                  value={hubLat}
+                  onChangeText={setHubLat}
+                  keyboardType="numeric"
+                />
+                <TextInput
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="Longitude *"
+                  placeholderTextColor="#94A3B8"
+                  value={hubLng}
+                  onChangeText={setHubLng}
+                  keyboardType="numeric"
+                />
+              </View>
+              <TextInput
+                style={styles.input}
+                placeholder="Operating Hours (optional)"
+                placeholderTextColor="#94A3B8"
+                value={hubHours}
+                onChangeText={setHubHours}
+              />
+            </ScrollView>
+            <TouchableOpacity
+              style={[styles.primaryModalBtn, savingHub && { opacity: 0.6 }]}
+              disabled={savingHub}
+              onPress={handleCreateHub}
+            >
+              {savingHub ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryModalBtnText}>Create Hub</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Assign Agent Modal */}
+      <Modal
+        visible={assignOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setAssignOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                Assign Agent · {selectedHub?.name || 'Hub'}
+              </Text>
+              <TouchableOpacity onPress={() => setAssignOpen(false)}>
+                <X size={20} color="#475569" />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.sectionLabel}>Pending Agents ({pendingAgents.length})</Text>
+            <ScrollView style={{ maxHeight: 220, marginBottom: 12 }}>
+              {pendingAgents.length === 0 ? (
+                <Text style={styles.emptyText}>No pending agents right now.</Text>
+              ) : (
+                pendingAgents.map((agent: any, idx: number) => (
+                  <View key={agent.userId || idx} style={styles.agentRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.agentName}>{agent.name || agent.userId}</Text>
+                      <Text style={styles.cardMeta}>
+                        {agent.userId}
+                        {agent.phone ? ` · ${agent.phone}` : ''}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={styles.assignSmallBtn}
+                      disabled={assigning}
+                      onPress={() =>
+                        handleAssignAgent({
+                          userId: agent.userId,
+                          name: agent.name,
+                          phone: agent.phone,
+                          address: agent.address,
+                        })
+                      }
+                    >
+                      <Text style={styles.assignSmallBtnText}>Assign</Text>
+                    </TouchableOpacity>
+                  </View>
+                ))
+              )}
+            </ScrollView>
+
+            <Text style={styles.sectionLabel}>Or assign by User ID</Text>
+            <View style={styles.rowGap}>
+              <TextInput
+                style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                placeholder="Agent User ID"
+                placeholderTextColor="#94A3B8"
+                value={manualUserId}
+                onChangeText={setManualUserId}
+                autoCapitalize="none"
+              />
+              <TouchableOpacity
+                style={[
+                  styles.assignSmallBtn,
+                  (!manualUserId.trim() || assigning) && { opacity: 0.5 },
+                ]}
+                disabled={!manualUserId.trim() || assigning}
+                onPress={() => handleAssignAgent({ userId: manualUserId })}
+              >
+                <Text style={styles.assignSmallBtnText}>Map</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -439,6 +755,16 @@ const styles = StyleSheet.create({
   headerTextWrap: { flex: 1 },
   title: { fontSize: 20, fontWeight: '700', color: '#0F172A' },
   subtitle: { fontSize: 13, color: '#475569', marginTop: 2 },
+  addBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#0F766E',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  addBtnText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
   metricsRow: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, marginVertical: 8 },
   metricCard: {
     flex: 1,
@@ -451,17 +777,17 @@ const styles = StyleSheet.create({
   },
   metricValue: { fontSize: 18, fontWeight: '700', color: '#0F766E' },
   metricLabel: { fontSize: 12, color: '#64748B', marginTop: 2 },
-  tabsRow: { flexDirection: 'row', gap: 6, paddingHorizontal: 16, marginBottom: 8 },
+  tabsRow: { flexDirection: 'row', gap: 5, paddingHorizontal: 12, marginBottom: 8 },
   tabBtn: {
     flex: 1,
     paddingVertical: 9,
-    paddingHorizontal: 4,
+    paddingHorizontal: 3,
     borderRadius: 8,
     backgroundColor: '#E2E8F0',
     alignItems: 'center',
   },
   tabBtnActive: { backgroundColor: '#0F766E' },
-  tabText: { fontSize: 11, fontWeight: '600', color: '#334155' },
+  tabText: { fontSize: 10, fontWeight: '600', color: '#334155' },
   tabTextActive: { color: '#FFFFFF' },
   listContent: { paddingHorizontal: 16, paddingBottom: 24, gap: 10 },
   card: {
@@ -488,6 +814,20 @@ const styles = StyleSheet.create({
   },
   cardMeta: { fontSize: 12, color: '#64748B', marginTop: 4 },
   errorDetail: { color: '#B91C1C' },
+  assignBtn: {
+    marginTop: 10,
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#F0FDFA',
+    borderWidth: 1,
+    borderColor: '#99F6E4',
+  },
+  assignBtnText: { fontSize: 12, fontWeight: '700', color: '#0F766E' },
   centerBox: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
   emptyText: { fontSize: 14, color: '#64748B', textAlign: 'center' },
   errorBox: {
@@ -508,4 +848,59 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   retryText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    justifyContent: 'center',
+    padding: 16,
+  },
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    padding: 16,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  modalTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A', flex: 1, marginRight: 8 },
+  input: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+    color: '#0F172A',
+    marginBottom: 10,
+  },
+  rowGap: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  primaryModalBtn: {
+    backgroundColor: '#0F766E',
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+    marginTop: 6,
+  },
+  primaryModalBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  sectionLabel: { fontSize: 13, fontWeight: '700', color: '#334155', marginBottom: 8 },
+  agentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  agentName: { fontSize: 14, fontWeight: '600', color: '#0F172A' },
+  assignSmallBtn: {
+    backgroundColor: '#0F766E',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  assignSmallBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
 });
